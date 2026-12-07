@@ -1,0 +1,25 @@
+[project]
+name = "ai-friend"
+version = "0.1.0"
+description = "AIフレンドと音声で話すプロトタイプ"
+authors = [
+    { name = "Accord33", email = "83445687+Accord33@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "moonshine-voice>=0.1.6",
+    "openai>=3.65.0",
+    "pyobjc-framework-avfoundation>=13.1",
+]
+
+[project.scripts]
+ai-friend = "ai_friend:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
