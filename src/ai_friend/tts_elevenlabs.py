@@ -68,7 +68,8 @@ class ElevenLabsTTS:
 
     def list_voices(self) -> list[tuple[str, str]]:
         response = self._client.get("/v1/voices")
-        response.raise_for_status()
+        if response.status_code != 200:
+            raise SystemExit(f"ElevenLabs の声の一覧を取得できませんでした（{response.status_code}）: {response.text}")
         return [(v["voice_id"], v["name"]) for v in response.json()["voices"]]
 
     def close(self) -> None:
