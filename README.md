@@ -6,7 +6,7 @@
 
 1. マイクの音声を moonshine-voice の日本語ストリーミング認識（端末内で動く）で文字にする。話し終わりは moonshine の発話区間の判定で決める。
 2. 直近20往復の会話履歴と一緒に DeepSeek（`deepseek-flash`、思考モードなし）へストリーミングで送る。
-3. 返ってきた文字を「。」「！」「？」「改行」で区切り、1文できるごとに moonshine-voice の音声合成に渡す。返答の最初の文だけは「、」でも区切る。文章の生成と音声の生成は並行して進む。
+3. 返ってきた文字を「。」「！」「？」「改行」で区切り、1文できるごとに音声合成（暫定で ElevenLabs、API キーがなければ端末内の moonshine-voice）に渡す。返答の最初の文だけは「、」でも区切る。文章の生成と音声の生成は並行して進み、合成した音声は届いた分から再生する。
 4. AIが話している途中でユーザーの声が文字になったら、再生と生成を止めて、新しい発言を聞く。
 
 録音と再生は AVAudioEngine で行い、macOS のエコーキャンセル（Voice Processing I/O）を使います。スピーカーで鳴らした AI の声はマイク入力から差し引かれるので、スピーカーでも AI が自分の声で話を止めません。
@@ -29,6 +29,20 @@ uv run --env-file .env ai-friend
 
 初回の起動では、音声認識と音声合成のモデル（約250MB）をダウンロードします。
 
+### 音声合成（ElevenLabs）
+
+音声合成は暫定で ElevenLabs を使います。`.env` に次のように書きます。`ELEVENLABS_API_KEY` がなければ、これまでどおり moonshine-voice で合成します。
+
+```bash
+ELEVENLABS_API_KEY=...
+ELEVENLABS_VOICE_ID=...   # 省略時はドキュメントの例の声（英語話者）
+ELEVENLABS_MODEL=...      # 省略時は eleven_flash_v2_5
+```
+
+声の ID は `uv run --env-file .env ai-friend --list-voices` で一覧を出して選びます。ElevenLabs の Voice Library で日本語の声を自分のアカウントに追加すると、一覧に出ます。
+
+音声合成は `src/ai_friend/speech.py` の `TTSEngine`（`sample_rate`、`warm_up`、`stream`、`close`）の形をしていれば差し替えられます。Irodori-TTS などを足すときはこの形に合わせ、`--tts` の選択肢に加えます。
+
 ## 使い方
 
 スピーカーでもヘッドホンでも使えます。
@@ -43,7 +57,8 @@ uv run --env-file .env ai-friend --input "MacBook" --latency-log latency.jsonl
 | --- | --- |
 | `--input` / `--output` | 入出力デバイスのIDか名前の一部。省略時は OS の既定 |
 | `--no-echo-cancel` | エコーキャンセルを使わない。このときは `--input` / `--output` を使えず、macOS の既定のデバイスを使う。macOS 以外では指定しなくても常にエコーキャンセルなし |
-| `--voice` | 声。`--list-voices` で一覧を出す（既定: `kokoro_jf_alpha`） |
+| `--tts` | 音声合成。`elevenlabs` か `moonshine`（既定: `ELEVENLABS_API_KEY` があれば `elevenlabs`） |
+| `--voice` | 声。moonshine では声の名前（既定: `kokoro_jf_alpha`）、ElevenLabs では voice ID（既定: `ELEVENLABS_VOICE_ID`）。`--list-voices` で一覧を出す |
 | `--model` | DeepSeek のモデル（既定: `deepseek-flash`） |
 | `--vad-window` | 話し終わりの判定に使う窓の長さ（秒、既定 0.5）。0.3 では文と文の間の短い間で発話が切れた |
 | `--update-interval` | 認識の途中結果を更新する間隔（秒、既定 0.3）。割り込みへの反応の速さに効く |
@@ -85,7 +100,7 @@ Windows にはエコーキャンセルがないので、ヘッドホンで使っ
 - 最初の文→再生開始
 - 合計（話し終わり→再生開始）
 
-2026-12-07 に、macOS の `say` で作った音声を実時間で流して測った結果は次のとおりです。
+2026-12-07 に、macOS の `say` で作った音声を実時間で流して測った結果は次のとおりです（音声合成は moonshine）。
 
 - DeepSeek の最初の1文字まで：中央値 0.43 秒
 - 話し終わりから確定まで：0.6〜0.8 秒
@@ -99,7 +114,7 @@ Windows にはエコーキャンセルがないので、ヘッドホンで使っ
 uv run pytest
 ```
 
-自動テストは、文の区切り処理（`src/ai_friend/splitter.py`）だけです。
+自動テストは、文の区切り処理（`src/ai_friend/splitter.py`）と、音声合成から再生への受け渡し（届いた分から再生すること、割り込みで残りを捨てること、ElevenLabs の PCM の変換）です。ElevenLabs の API そのものはテストで呼びません。
 
 ## 注意
 
