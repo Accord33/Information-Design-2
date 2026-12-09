@@ -9,7 +9,8 @@ source = { editable = "." }
 dependencies = [
     { name = "moonshine-voice" },
     { name = "openai" },
-    { name = "pyobjc-framework-avfoundation" },
+    { name = "pyobjc-framework-avfoundation", marker = "sys_platform == 'darwin'" },
+    { name = "sounddevice", marker = "sys_platform != 'darwin'" },
 ]
 
 [package.dev-dependencies]
@@ -21,7 +22,8 @@ dev = [
 requires-dist = [
     { name = "moonshine-voice", specifier = ">=0.1.6" },
     { name = "openai", specifier = ">=3.65.0" },
-    { name = "pyobjc-framework-avfoundation", specifier = ">=13.1" },
+    { name = "pyobjc-framework-avfoundation", marker = "sys_platform == 'darwin'", specifier = ">=13.1" },
+    { name = "sounddevice", marker = "sys_platform != 'darwin'", specifier = ">=0.5" },
 ]
 
 [package.metadata.requires-dev]

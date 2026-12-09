@@ -1,13 +1,16 @@
-"""音声認識と音声合成（moonshine-voice）を VoiceIO につなぐ。"""
+"""音声認識と音声合成（moonshine-voice）を録音・再生（VoiceIO / PortAudioIO）につなぐ。"""
 
 import queue
 import threading
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
 from moonshine_voice import TextToSpeech, Transcriber, get_model_for_language
 
-from ai_friend.voice_io import VoiceIO
+if TYPE_CHECKING:
+    from ai_friend.voice_io import VoiceIO
+    from ai_friend.voice_io_portaudio import PortAudioIO
 
 TTS_LANGUAGE = "ja-jp"
 STT_LANGUAGE = "ja"
@@ -70,7 +73,7 @@ class Speaker:
     Conversation からは say / stop / is_talking / on_playback_start だけを使う。
     """
 
-    def __init__(self, tts: TextToSpeech, io: VoiceIO) -> None:
+    def __init__(self, tts: TextToSpeech, io: "VoiceIO | PortAudioIO") -> None:
         self._tts = tts
         self._io = io
         self._queue: queue.Queue = queue.Queue()

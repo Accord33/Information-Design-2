@@ -13,12 +13,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = argparse.ArgumentParser(prog="ai-friend", description="AIフレンドと音声で話す")
     p.add_argument("--list-devices", action="store_true", help="入出力デバイスの一覧を出して終わる")
-    p.add_argument("--input", help="入力デバイスのIDか名前の一部（省略時は macOS の既定）")
-    p.add_argument("--output", help="出力デバイスのIDか名前の一部（省略時は macOS の既定）")
+    p.add_argument("--input", help="入力デバイスのIDか名前の一部（省略時は OS の既定）")
+    p.add_argument("--output", help="出力デバイスのIDか名前の一部（省略時は OS の既定）")
     p.add_argument(
         "--no-echo-cancel",
         action="store_true",
-        help="macOS のエコーキャンセルを使わない（ヘッドホンで、録音に処理をかけたくないとき）",
+        help="macOS のエコーキャンセルを使わない（ヘッドホンで、録音に処理をかけたくないとき）。macOS 以外では常にエコーキャンセルなし",
     )
     p.add_argument("--voice", default=DEFAULT_VOICE, help=f"日本語の声（既定: {DEFAULT_VOICE}）")
     p.add_argument("--list-voices", action="store_true", help="使える日本語の声の一覧を出して終わる")
@@ -63,7 +63,6 @@ def main() -> None:
     from ai_friend.llm import DeepSeekChat
     from ai_friend.persona import SYSTEM_PROMPT
     from ai_friend.speech import Listener, Speaker, load_tts
-    from ai_friend.voice_io import VoiceIO
 
     input_device = devices.resolve(args.input, "input")
     output_device = devices.resolve(args.output, "output")
@@ -77,13 +76,23 @@ def main() -> None:
     # Conversation と Listener は互いを参照するので、イベントの受け口を後でつなぐ。
     handlers: list = []
     listener = Listener(lambda e: handlers[0](e), args.update_interval, args.vad_window)
-    io = VoiceIO(
+    io_args = dict(
         on_audio=listener.add_audio,
         playback_rate=tts_rate,
         input_device=input_device.id if input_device else None,
         output_device=output_device.id if output_device else None,
-        echo_cancel=not args.no_echo_cancel,
     )
+    if devices.IS_MAC:
+        from ai_friend.voice_io import VoiceIO
+
+        echo_cancel = not args.no_echo_cancel
+        io = VoiceIO(**io_args, echo_cancel=echo_cancel)
+    else:
+        # macOS 以外にはエコーキャンセルがないので、ヘッドホンで使う前提。
+        from ai_friend.voice_io_portaudio import PortAudioIO
+
+        echo_cancel = False
+        io = PortAudioIO(**io_args)
     speaker = Speaker(tts, io)
     conversation = Conversation(llm, speaker, display, SYSTEM_PROMPT, latency_log=args.latency_log)
     handlers.append(conversation.on_transcript_event)
@@ -94,7 +103,12 @@ def main() -> None:
     listener.start()
     io.start()
     conversation.mark_stream_started()
-    mode = "エコーキャンセルなし" if args.no_echo_cancel else "エコーキャンセルあり"
+    if echo_cancel:
+        mode = "エコーキャンセルあり"
+    elif devices.IS_MAC:
+        mode = "エコーキャンセルなし"
+    else:
+        mode = "エコーキャンセルなし。ヘッドホンを使ってください"
     print(f"話しかけてください（{mode}）。終了は Ctrl+C です。", file=sys.stderr)
     try:
         conversation.run(stop)

@@ -1,6 +1,6 @@
 # Information-Design-2
 
-函館で一人暮らしをしている未来大生が、AIフレンド「ハル」と音声で話せるプロトタイプです。Mac のターミナルで動きます。確かめたいのは、話していて自然かどうかです。
+函館で一人暮らしをしている未来大生が、AIフレンド「ハル」と音声で話せるプロトタイプです。Mac のターミナルで動きます。Windows でもヘッドホンを使えば動きます（[Windows で使う](#windows-で使う)）。確かめたいのは、話していて自然かどうかです。
 
 ## しくみ
 
@@ -34,15 +34,15 @@ uv run --env-file .env ai-friend
 スピーカーでもヘッドホンでも使えます。
 
 ```bash
-uv run ai-friend --list-devices              # 入出力デバイスの一覧（左の数字が CoreAudio のデバイスID）
+uv run ai-friend --list-devices              # 入出力デバイスの一覧（左の数字がデバイスID。macOS では CoreAudio のID）
 uv run --env-file .env ai-friend --input 80 --output 73
 uv run --env-file .env ai-friend --input "MacBook" --latency-log latency.jsonl
 ```
 
 | オプション | 内容 |
 | --- | --- |
-| `--input` / `--output` | 入出力デバイスのIDか名前の一部。省略時は macOS の既定 |
-| `--no-echo-cancel` | エコーキャンセルを使わない。このときは `--input` / `--output` を使えず、macOS の既定のデバイスを使う |
+| `--input` / `--output` | 入出力デバイスのIDか名前の一部。省略時は OS の既定 |
+| `--no-echo-cancel` | エコーキャンセルを使わない。このときは `--input` / `--output` を使えず、macOS の既定のデバイスを使う。macOS 以外では指定しなくても常にエコーキャンセルなし |
 | `--voice` | 声。`--list-voices` で一覧を出す（既定: `kokoro_jf_alpha`） |
 | `--model` | DeepSeek のモデル（既定: `deepseek-flash`） |
 | `--vad-window` | 話し終わりの判定に使う窓の長さ（秒、既定 0.5）。0.3 では文と文の間の短い間で発話が切れた |
@@ -66,6 +66,14 @@ uv run --env-file .env ai-friend --input MacBook --output AirPods
 ```
 
 終了は Ctrl+C です。
+
+### Windows で使う
+
+Windows にはエコーキャンセルがないので、ヘッドホンで使ってください。スピーカーで鳴らすと AI の声をマイクが拾い、AI が自分の声で話を止めます。起動のしかたとオプションは macOS と同じです。
+
+- 録音と再生は sounddevice（PortAudio）で行います。`uv sync` で入ります。
+- `--list-devices` に出るのは既定のホストAPI（ふつうは MME）のデバイスだけで、番号は sounddevice のデバイス番号です。
+- Windows の実機ではまだ試していません。macOS の上で同じ経路（sounddevice での録音・再生）を動かして確かめただけです。
 
 ## 遅延の表示
 
@@ -97,4 +105,4 @@ uv run pytest
 
 - moonshine-voice は英語以外のモデルを読み込むとき、非商用ライセンス（Moonshine Community License）の注意を表示します。README では、非商用なのは旧型の非ストリーミングモデルだけとされています。このプロトタイプでは問題ありませんが、公開や商用利用の前に確かめてください。
 - 周りで人が話していると、その声でも AI の話が止まります。エコーキャンセルが差し引くのは AI の声と、同じスピーカーで鳴っているほかのアプリの音だけです。
-- エコーキャンセルの実装上の注意（初期化の順番、デバイスの指定方法）は `src/ai_friend/voice_io.py` の先頭に書いてあります。
+- エコーキャンセルの実装上の注意（初期化の順番、デバイスの指定方法）は `src/ai_friend/voice_io.py` の先頭に書いてあります。macOS 以外の録音と再生は `src/ai_friend/voice_io_portaudio.py` です。

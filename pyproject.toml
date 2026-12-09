@@ -9,7 +9,8 @@ requires-python = ">=3.12"
 dependencies = [
     "moonshine-voice>=0.1.6",
     "openai>=3.65.0",
-    "pyobjc-framework-avfoundation>=13.1",
+    "pyobjc-framework-avfoundation>=13.1; sys_platform == 'darwin'",
+    "sounddevice>=0.5; sys_platform != 'darwin'",
 ]
 
 [project.scripts]
