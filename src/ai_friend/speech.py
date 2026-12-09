@@ -1,9 +1,14 @@
-"""音声認識と音声合成（moonshine-voice）を録音・再生（VoiceIO / PortAudioIO）につなぐ。"""
+"""音声認識（moonshine-voice）と音声合成を録音・再生（VoiceIO / PortAudioIO）につなぐ。
+
+音声合成は TTSEngine の形をしていれば差し替えられる（moonshine と ElevenLabs のほか、
+Irodori などを足すときもこの形に合わせる）。
+"""
 
 import queue
+import sys
 import threading
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Generator
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from moonshine_voice import TextToSpeech, Transcriber, get_model_for_language
@@ -17,12 +22,38 @@ STT_LANGUAGE = "ja"
 DEFAULT_VOICE = "kokoro_jf_alpha"
 
 
-def load_tts(voice: str) -> tuple[TextToSpeech, int]:
-    """音声合成を読み込み、1回合成して準備を済ませる。出力のサンプルレートも返す。"""
-    tts = TextToSpeech().language(TTS_LANGUAGE).voice(voice)
-    tts.load()
-    _, sample_rate = tts.synthesize("こんにちは")
-    return tts, int(sample_rate)
+class TTSEngine(Protocol):
+    """音声合成の差し替え口。stream は 1文の音声を、できた分から順に float32 で返す。"""
+
+    sample_rate: int
+
+    def warm_up(self) -> None: ...
+
+    def stream(self, text: str) -> Generator[np.ndarray]: ...
+
+    def close(self) -> None: ...
+
+
+class MoonshineTTS:
+    """端末内で動く moonshine-voice の音声合成。1文をまとめて合成して返す。"""
+
+    def __init__(self, voice: str | None = None) -> None:
+        self._tts = TextToSpeech().language(TTS_LANGUAGE).voice(voice or DEFAULT_VOICE)
+        self._tts.load()
+        _, sample_rate = self._tts.synthesize("こんにちは")
+        self.sample_rate = int(sample_rate)
+
+    def warm_up(self) -> None:
+        pass
+
+    def stream(self, text: str) -> Generator[np.ndarray]:
+        samples, sample_rate = self._tts.synthesize(text)
+        if int(sample_rate) != self.sample_rate:
+            raise RuntimeError(f"音声合成のサンプルレートが変わりました: {sample_rate}")
+        yield np.asarray(samples, dtype=np.float32)
+
+    def close(self) -> None:
+        self._tts.close()
 
 
 class Listener:
@@ -70,10 +101,12 @@ class Listener:
 class Speaker:
     """文を受け取り、合成して順に再生する。合成と再生は並行して進む。
 
-    Conversation からは say / stop / is_talking / on_playback_start だけを使う。
+    合成した音声は、届いた分から再生に回す（ElevenLabs のように少しずつ届く場合も、1文の
+    合成が終わるのを待たない）。Conversation からは say / stop / is_talking /
+    on_playback_start だけを使う。
     """
 
-    def __init__(self, tts: TextToSpeech, io: "VoiceIO | PortAudioIO") -> None:
+    def __init__(self, tts: TTSEngine, io: "VoiceIO | PortAudioIO") -> None:
         self._tts = tts
         self._io = io
         self._queue: queue.Queue = queue.Queue()
@@ -110,11 +143,19 @@ class Speaker:
                     continue
                 self._synthesizing = True
             try:
-                samples, sample_rate = self._tts.synthesize(text)
-                # stop() と入れ違って、止めたあとの音を鳴らさないようロックの中で予約する。
-                with self._lock:
-                    if generation == self._generation:
-                        self._io.play(np.asarray(samples, dtype=np.float32), int(sample_rate), self.on_playback_start)
+                chunks = self._tts.stream(text)
+                try:
+                    for samples in chunks:
+                        # stop() と入れ違って、止めたあとの音を鳴らさないようロックの中で予約する。
+                        with self._lock:
+                            if generation != self._generation:
+                                break
+                            if len(samples):
+                                self._io.play(samples, self._tts.sample_rate, self.on_playback_start)
+                finally:
+                    chunks.close()
+            except Exception as e:  # noqa: BLE001 - 1文の失敗で会話を止めない
+                print(f"\n[エラー] 音声合成に失敗しました: {e}", file=sys.stderr)
             finally:
                 with self._lock:
                     self._synthesizing = False
