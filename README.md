@@ -6,7 +6,8 @@
 
 1. マイクの音声を moonshine-voice の日本語ストリーミング認識（端末内で動く）で文字にする。話し終わりは moonshine の発話区間の判定で決める。
 2. 直近20往復の会話履歴と一緒に DeepSeek（`deepseek-flash`、思考モードなし）へストリーミングで送る。
-3. 返ってきた文字を「。」「！」「？」「改行」で区切り、1文できるごとに moonshine-voice の音声合成に渡す。返答の最初の文だけは「、」でも区切る。文章の生成と音声の生成は並行して進む。
+3. 返ってきた文字を「。」「！」「？」「改行」で区切り、1文できるごとに音声合成（Irodori-TTS、入っていなければ moonshine-voice）に渡す。返答の最初の文だけは「、」でも区切る。文章の生成と音声の生成は並行して進む。
+   - DeepSeek には返答の最初に感情のラベル（`<happy>` `<sympathetic>` `<sleepy>` など）を1つ書かせる。ラベルは表示も読み上げもせず、Irodori-TTS のタグ（`[cheerful and friendly]` など）に変えて、その返答の読み方に使う。ラベルとタグの対応は `src/ai_friend/emotion.py` にある。
 4. AIが話している途中でユーザーの声が文字になったら、再生と生成を止めて、新しい発言を聞く。
 
 録音と再生は AVAudioEngine で行い、macOS のエコーキャンセル（Voice Processing I/O）を使います。スピーカーで鳴らした AI の声はマイク入力から差し引かれるので、スピーカーでも AI が自分の声で話を止めません。
@@ -16,8 +17,10 @@
 ## 準備
 
 ```bash
-uv sync
+uv sync --extra irodori
 ```
+
+`--extra irodori` で音声合成の Irodori-TTS（と PyTorch）が入ります。付けずに `uv sync` だけにすると、軽い moonshine-voice の音声合成で動きます（日本語の読みやアクセントは弱い）。
 
 DeepSeek の API キーは環境変数 `DEEPSEEK_API_KEY`（または `DEEPSEEK_API`）から読みます。`.env` に書いた場合は次のように起動します。`.env` はコミットしません。
 
@@ -27,7 +30,7 @@ uv run --env-file .env ai-friend
 
 1Password CLI を使う場合は、`.env` に `DEEPSEEK_API_KEY=op://<保管庫>/<項目>/<フィールド>` と書き、`op run --env-file .env -- uv run ai-friend` で起動します。
 
-初回の起動では、音声認識と音声合成のモデル（約250MB）をダウンロードします。
+初回の起動では、音声認識と音声合成のモデルをダウンロードします。Irodori-TTS のモデルは約4.8GB です（Hugging Face のキャッシュに保存され、2回目からは使い回します）。
 
 ## 使い方
 
@@ -43,7 +46,13 @@ uv run --env-file .env ai-friend --input "MacBook" --latency-log latency.jsonl
 | --- | --- |
 | `--input` / `--output` | 入出力デバイスのIDか名前の一部。省略時は OS の既定 |
 | `--no-echo-cancel` | エコーキャンセルを使わない。このときは `--input` / `--output` を使えず、macOS の既定のデバイスを使う。macOS 以外では指定しなくても常にエコーキャンセルなし |
-| `--voice` | 声。`--list-voices` で一覧を出す（既定: `kokoro_jf_alpha`） |
+| `--tts` | 音声合成のエンジン。`irodori`（既定）か `moonshine` |
+| `--tts-steps` | Irodori-TTS のステップ数。少ないほど速く、音は粗くなる（既定: MeanFlow 版は 4） |
+| `--tts-checkpoint` | Irodori-TTS のモデル（既定: `Aratako/Irodori-TTS-v5-Small-MF`） |
+| `--tts-ref` | 声を決める参照音声（既定: 同梱の `src/ai_friend/assets/haru_ref.flac`） |
+| `--tts-device` | Irodori-TTS を動かすデバイス。`cuda` / `mps` / `cpu`（既定: 自動で選ぶ） |
+| `--tts-dump` | 合成した音声を WAV で保存するフォルダ。声の調整で聞き返すときに使う |
+| `--voice` | `--tts moonshine` のときの声。`--list-voices` で一覧を出す（既定: `kokoro_jf_alpha`） |
 | `--model` | DeepSeek のモデル（既定: `deepseek-flash`） |
 | `--vad-window` | 話し終わりの判定に使う窓の長さ（秒、既定 0.5）。0.3 では文と文の間の短い間で発話が切れた |
 | `--update-interval` | 認識の途中結果を更新する間隔（秒、既定 0.3）。割り込みへの反応の速さに効く |
@@ -99,7 +108,18 @@ Windows にはエコーキャンセルがないので、ヘッドホンで使っ
 uv run pytest
 ```
 
-自動テストは、文の区切り処理（`src/ai_friend/splitter.py`）だけです。
+自動テストは、文の区切り処理（`src/ai_friend/splitter.py`）と感情ラベルの読み取り（`src/ai_friend/emotion.py`）だけです。
+
+## 音声合成（Irodori-TTS）
+
+[Irodori-TTS](https://github.com/Aratako/Irodori-TTS)（MIT）の MeanFlow 版 `Aratako/Irodori-TTS-v5-Small-MF` を使います。少ないステップ（既定 4）で、40ステップの元のモデルに近い読みと声の再現になるように蒸留されたモデルです。
+
+- 声は参照音声 `src/ai_friend/assets/haru_ref.flac` で決まります。これは元のモデル（`Aratako/Irodori-TTS-v5-Small`）に声の説明文（Voice caption）を渡して作った架空の声で、実在の人の声ではありません。差し替えるときは `--tts-ref` で 1秒〜2分の、1人だけが話している雑音のない音声を渡します。参照音声の話し方（落ち着いている、はしゃいでいる）も声に移ります。
+- 話し方は、Style caption（`src/ai_friend/irodori.py` の `STYLE_CAPTION`）と、文の頭に付ける感情のタグで決まります。
+- 乱数のシードを固定しているので、同じ文と同じタグなら同じ音声になります。
+- デバイスは、CUDA があれば CUDA（bf16）、Apple Silicon なら MPS（fp32）、どちらもなければ CPU（fp32）を使います。fp32 ではモデルだけで約5GBのメモリを使います。
+- 出力には Irodori-TTS が SilentCipher の電子透かし（AI 生成の目印）を入れます。
+- 計測（3秒ほどの文、MeanFlow 前の RF 版）：Intel Core i5-12400F の CPU で 8ステップ 5.8秒、16ステップ 8.7秒、40ステップ 17.5秒。MeanFlow 版の 4ステップはこれより速く、M2 の MPS ではまだ測っていません。
 
 ## 注意
 
