@@ -20,8 +20,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="macOS のエコーキャンセルを使わない（ヘッドホンで、録音に処理をかけたくないとき）。macOS 以外では常にエコーキャンセルなし",
     )
-    p.add_argument("--voice", default=DEFAULT_VOICE, help=f"日本語の声（既定: {DEFAULT_VOICE}）")
-    p.add_argument("--list-voices", action="store_true", help="使える日本語の声の一覧を出して終わる")
+    p.add_argument(
+        "--tts",
+        choices=["irodori", "moonshine"],
+        default="irodori",
+        help="音声合成のエンジン（既定: irodori）。moonshine は軽いが日本語の読みが弱い",
+    )
+    p.add_argument(
+        "--tts-steps",
+        type=int,
+        help="Irodori-TTS のサンプリングのステップ数。少ないほど速い（既定: MeanFlow 版は 4、RF 版は 40）",
+    )
+    p.add_argument(
+        "--tts-checkpoint",
+        help="Irodori-TTS のモデル（Hugging Face のリポジトリ名かファイル。既定: Aratako/Irodori-TTS-v5-Small-MF）",
+    )
+    p.add_argument("--tts-ref", type=Path, help="Irodori-TTS の声を決める参照音声（既定: 同梱のハルの声）")
+    p.add_argument("--tts-device", help="Irodori-TTS を動かすデバイス（cuda / mps / cpu。既定: 自動）")
+    p.add_argument("--tts-dump", type=Path, help="合成した音声を WAV で保存するフォルダ（声の調整用）")
+    p.add_argument(
+        "--voice", default=DEFAULT_VOICE, help=f"--tts moonshine のときの日本語の声（既定: {DEFAULT_VOICE}）"
+    )
+    p.add_argument("--list-voices", action="store_true", help="moonshine の日本語の声の一覧を出して終わる")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"DeepSeek のモデル（既定: {DEFAULT_MODEL}）")
     p.add_argument(
         "--update-interval",
@@ -60,6 +80,7 @@ def main() -> None:
 
     from ai_friend.conversation import Conversation
     from ai_friend.display import Display
+    from ai_friend.emotion import PROMPT as EMOTION_PROMPT
     from ai_friend.llm import DeepSeekChat
     from ai_friend.persona import SYSTEM_PROMPT
     from ai_friend.speech import Listener, Speaker, load_tts
@@ -69,7 +90,15 @@ def main() -> None:
     llm = DeepSeekChat(model=args.model)
 
     print("モデルを読み込んでいます（初回はダウンロードに時間がかかります）…", file=sys.stderr)
-    tts, tts_rate = load_tts(args.voice)
+    tts, tts_rate = load_tts(
+        args.tts,
+        voice=args.voice,
+        steps=args.tts_steps,
+        checkpoint=args.tts_checkpoint,
+        ref=args.tts_ref,
+        device=args.tts_device,
+        dump_dir=args.tts_dump,
+    )
     llm.warm_up()
 
     display = Display(ai_name="ハル")
@@ -94,7 +123,9 @@ def main() -> None:
         echo_cancel = False
         io = PortAudioIO(**io_args)
     speaker = Speaker(tts, io)
-    conversation = Conversation(llm, speaker, display, SYSTEM_PROMPT, latency_log=args.latency_log)
+    conversation = Conversation(
+        llm, speaker, display, SYSTEM_PROMPT + EMOTION_PROMPT, latency_log=args.latency_log
+    )
     handlers.append(conversation.on_transcript_event)
 
     stop = threading.Event()

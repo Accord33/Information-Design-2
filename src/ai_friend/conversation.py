@@ -1,5 +1,7 @@
 """会話の流れ：話し終わり → DeepSeek → 文ごとに音声合成、と割り込みの処理。
 
+返答の先頭の感情ラベル（<happy> など）は EmotionReader で取り除き、読み上げのタグにする。
+
 マイクのイベントはすべてキューに積み、状態の変更はメインスレッドだけで行う。
 LLM の呼び出しはターンごとのスレッドで動かし、文ができるたびに TTS に渡す。
 """
@@ -14,6 +16,7 @@ from pathlib import Path
 from moonshine_voice.transcriber import LineCompleted, LineTextChanged
 
 from ai_friend.display import Display
+from ai_friend.emotion import EMOTION_TAGS, EmotionReader
 from ai_friend.llm import DeepSeekChat
 from ai_friend.splitter import SentenceSplitter
 from ai_friend.speech import Speaker
@@ -52,6 +55,7 @@ class Turn:
     cancel: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     text: list[str] = field(default_factory=list)
+    emotion: str | None = None  # 返答の先頭のラベルから決まる
     finished: bool = False  # 履歴に記録済み
     thread: threading.Thread | None = None
 
@@ -152,9 +156,12 @@ class Conversation:
                 return
             turn.finished = True
             text = "".join(turn.text).strip()
+            emotion = turn.emotion
         self._display.ai_end(interrupted=interrupted)
         if text:
-            self._append_history("assistant", text)
+            # ラベルも履歴に残し、次の返答でも LLM がラベルを書き続けるようにする。
+            label = f"<{emotion}>" if emotion else ""
+            self._append_history("assistant", label + text)
 
     # ---- 履歴
 
@@ -186,22 +193,18 @@ class Conversation:
 
     def _generate(self, turn: Turn, messages: list[dict]) -> None:
         splitter = SentenceSplitter()
+        reader = EmotionReader()
         started = False
         try:
-            for delta in self._llm.stream(messages, turn.cancel):
+            for raw in self._llm.stream(messages, turn.cancel):
                 if turn.cancel.is_set():
                     return
                 if not started:
                     started = True
                     turn.timing.first_token = time.perf_counter()
                     self._display.ai_start()
-                with turn.lock:
-                    if turn.finished:
-                        return
-                    turn.text.append(delta)
-                self._display.ai_delta(delta)
-                for sentence in splitter.feed(delta):
-                    self._speak(turn, sentence)
+                self._take_delta(turn, splitter, reader, reader.feed(raw))
+            self._take_delta(turn, splitter, reader, reader.flush())
             for sentence in splitter.flush():
                 self._speak(turn, sentence)
         except Exception as e:  # noqa: BLE001 - 会話は続けたいので表示して終える
@@ -210,13 +213,25 @@ class Conversation:
             if not turn.cancel.is_set():
                 self._finish_turn(turn, interrupted=False)
 
+    def _take_delta(self, turn: Turn, splitter: SentenceSplitter, reader: EmotionReader, delta: str) -> None:
+        if not delta:
+            return
+        with turn.lock:
+            if turn.finished:
+                return
+            turn.emotion = reader.emotion
+            turn.text.append(delta)
+        self._display.ai_delta(delta)
+        for sentence in splitter.feed(delta):
+            self._speak(turn, sentence)
+
     def _speak(self, turn: Turn, sentence: str) -> None:
         with self._tts_lock:
             if turn.cancel.is_set():
                 return
             if turn.timing.first_sentence is None:
                 turn.timing.first_sentence = time.perf_counter()
-            self._tts.say(sentence)
+            self._tts.say(sentence, EMOTION_TAGS.get(turn.emotion or "", ""))
 
     def _on_playback_start(self, at: float) -> None:
         turn = self._turn

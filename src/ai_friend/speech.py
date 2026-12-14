@@ -1,9 +1,12 @@
-"""音声認識と音声合成（moonshine-voice）を録音・再生（VoiceIO / PortAudioIO）につなぐ。"""
+"""音声認識（moonshine-voice）と音声合成（Irodori-TTS か moonshine-voice）を録音・再生（VoiceIO / PortAudioIO）につなぐ。"""
 
+import importlib.util
 import queue
+import sys
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from moonshine_voice import TextToSpeech, Transcriber, get_model_for_language
@@ -17,10 +20,54 @@ STT_LANGUAGE = "ja"
 DEFAULT_VOICE = "kokoro_jf_alpha"
 
 
-def load_tts(voice: str) -> tuple[TextToSpeech, int]:
+class TTS(Protocol):
+    def synthesize(self, text: str, tags: str = "") -> tuple[np.ndarray, int]: ...
+    def close(self) -> None: ...
+
+
+class MoonshineTTS:
+    """moonshine-voice の音声合成。感情のタグは使わない。"""
+
+    def __init__(self, voice: str) -> None:
+        self._tts = TextToSpeech().language(TTS_LANGUAGE).voice(voice)
+        self._tts.load()
+
+    def synthesize(self, text: str, tags: str = "") -> tuple[np.ndarray, int]:  # noqa: ARG002
+        samples, sample_rate = self._tts.synthesize(text)
+        return np.asarray(samples, dtype=np.float32), int(sample_rate)
+
+    def close(self) -> None:
+        self._tts.close()
+
+
+def load_tts(
+    engine: str,
+    voice: str = DEFAULT_VOICE,
+    steps: int | None = None,
+    checkpoint: str | None = None,
+    ref: Path | None = None,
+    device: str | None = None,
+    dump_dir: Path | None = None,
+) -> tuple[TTS, int]:
     """音声合成を読み込み、1回合成して準備を済ませる。出力のサンプルレートも返す。"""
-    tts = TextToSpeech().language(TTS_LANGUAGE).voice(voice)
-    tts.load()
+    if engine == "irodori" and importlib.util.find_spec("irodori_tts") is None:
+        print(
+            "Irodori-TTS が入っていないので moonshine で読み上げます（uv sync --extra irodori で入ります）。",
+            file=sys.stderr,
+        )
+        engine = "moonshine"
+    if engine == "moonshine":
+        tts: TTS = MoonshineTTS(voice)
+    else:
+        from ai_friend import irodori
+
+        tts = irodori.IrodoriTTS(
+            checkpoint=checkpoint or irodori.DEFAULT_CHECKPOINT,
+            ref_wav=ref or irodori.DEFAULT_REF,
+            num_steps=steps,
+            device=device,
+            dump_dir=dump_dir,
+        )
     _, sample_rate = tts.synthesize("こんにちは")
     return tts, int(sample_rate)
 
@@ -73,7 +120,7 @@ class Speaker:
     Conversation からは say / stop / is_talking / on_playback_start だけを使う。
     """
 
-    def __init__(self, tts: TextToSpeech, io: "VoiceIO | PortAudioIO") -> None:
+    def __init__(self, tts: TTS, io: "VoiceIO | PortAudioIO") -> None:
         self._tts = tts
         self._io = io
         self._queue: queue.Queue = queue.Queue()
@@ -83,9 +130,10 @@ class Speaker:
         self.on_playback_start: Callable[[float], None] | None = None
         threading.Thread(target=self._run, daemon=True).start()
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, tags: str = "") -> None:
+        """text を読み上げる。tags は文の頭に付ける Irodori-TTS のタグ（例: "[cheerful]"）。"""
         with self._lock:
-            self._queue.put((self._generation, text))
+            self._queue.put((self._generation, text, tags))
 
     def stop(self) -> None:
         with self._lock:
@@ -104,13 +152,13 @@ class Speaker:
 
     def _run(self) -> None:
         while True:
-            generation, text = self._queue.get()
+            generation, text, tags = self._queue.get()
             with self._lock:
                 if generation != self._generation:
                     continue
                 self._synthesizing = True
             try:
-                samples, sample_rate = self._tts.synthesize(text)
+                samples, sample_rate = self._tts.synthesize(text, tags)
                 # stop() と入れ違って、止めたあとの音を鳴らさないようロックの中で予約する。
                 with self._lock:
                     if generation == self._generation:
